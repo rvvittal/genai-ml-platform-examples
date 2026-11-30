@@ -416,6 +416,65 @@ def _wait_data_source_available(agent, kb_id: str, ds_id: str, *, timeout_s: flo
     return f"timeout after {timeout_s:g}s (last status: {last})", []
 
 
+# Ingestion job statuses that mean an index build is already under way. Creating a
+# MANAGED_KNOWLEDGE_BASE_CONNECTOR data source makes Bedrock start ingestion ITSELF, so on a
+# first run in a fresh namespace the demo's own start_ingestion_job arrives second and
+# StartIngestionJob answers ConflictException naming the job already in flight. Measured:
+# the service job started at 23:21:39 and completed at 23:24:11 having indexed 15 of 17
+# objects, while the notebook had already stood the backend down at 23:21:40 and run the
+# whole of 05 on Converse. The conflict is the service reporting that the work is happening,
+# not that it failed, so the job it names is adopted (below) instead.
+_IJ_IN_FLIGHT_STATUSES = ("STARTING", "IN_PROGRESS")
+
+
+def _is_conflict(exc: Exception) -> bool:
+    """True when `exc` is the service saying "already in progress" rather than failing.
+
+    Reads the botocore error CODE, not the message: the wording of a ConflictException
+    varies by operation and is not an interface. The message is consulted only when the
+    response envelope is absent, which is the case for a non-botocore stand-in (the tests)
+    and for a client wrapper that re-raises.
+    """
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        if str((response.get("Error") or {}).get("Code") or "") == "ConflictException":
+            return True
+    return "ConflictException" in f"{type(exc).__name__}: {exc}"
+
+
+def _find_ingestion_job(agent, kb_id: str, ds_id: str) -> tuple[str, str]:
+    """Return `(ingestion_job_id, status)` for a job that already covers `ds_id`.
+
+    Prefers a job still in flight; failing that, accepts the most recent COMPLETE one,
+    because a conflict proves a job exists for this source and a completed one means the
+    index is already built. Returns `("", "")` when nothing is found, when the installed
+    boto3 has no `list_ingestion_jobs`, or when the lookup itself fails -- all three mean
+    "cannot adopt", and the caller then reports the original conflict as before.
+
+    Jobs are ordered by the string form of `updatedAt` / `startedAt`. Those are ISO-8601
+    timestamps from one data source, so lexical and chronological order agree, and the
+    only cost of a tie is adopting a sibling job doing identical work.
+    """
+    lister = getattr(agent, "list_ingestion_jobs", None)
+    if lister is None:  # boto3 too old to enumerate jobs -> cannot adopt
+        return "", ""
+    try:
+        resp = lister(knowledgeBaseId=kb_id, dataSourceId=ds_id)
+    except Exception:  # noqa: BLE001  lookup is best effort; failing it just means no adopt
+        return "", ""
+    summaries = [s for s in (resp.get("ingestionJobSummaries") or []) if isinstance(s, dict)]
+
+    def _newest(items: list[dict]) -> dict:
+        return max(items, key=lambda s: str(s.get("updatedAt") or s.get("startedAt") or ""))
+
+    for wanted in (_IJ_IN_FLIGHT_STATUSES, ("COMPLETE",)):
+        matching = [s for s in summaries if str(s.get("status") or "") in wanted]
+        if matching:
+            newest = _newest(matching)
+            return str(newest.get("ingestionJobId") or ""), str(newest.get("status") or "")
+    return "", ""
+
+
 def setup_chat_kb(products_v2: dict[str, dict], *, gp=None) -> BackendStatus:
     """Create a managed knowledge base over the v2 governed S3 data and start ingestion (Req 1.1).
 
@@ -436,6 +495,12 @@ def setup_chat_kb(products_v2: dict[str, dict], *, gp=None) -> BackendStatus:
     is NOT blocked on: the data source is bounded-polled to AVAILABLE (best effort), then
     `available=True` is returned once ingestion has started, with a note that indexing is
     async. Return `handle={"knowledge_base_id", "data_source_id", "ingestion_job_id"}`.
+
+    `start_ingestion_job` answering ConflictException is NOT a failure: the managed S3
+    connector starts ingesting when the data source is created, so a first run's own call
+    arrives second and conflicts with the service's job. That job is adopted -- its id goes
+    into the handle with `ingestion_job_adopted=True` -- and the backend stays available. A
+    conflict with no job to adopt still returns `available=False` with the service's text.
 
     On any exception, return `BackendStatus(available=False, reason=...)` with the failure
     recorded as data (never `except Exception: pass`, per the style rule); the notebook
@@ -580,6 +645,25 @@ def setup_chat_kb(products_v2: dict[str, dict], *, gp=None) -> BackendStatus:
             job = agent.start_ingestion_job(knowledgeBaseId=kb_id, dataSourceId=ds_id)
             ingestion_job_id = (job.get("ingestionJob") or {}).get("ingestionJobId")
         except Exception as exc:  # noqa: BLE001  degrade gracefully; reason recorded as data
+            # A conflict here is almost always the managed connector's own ingestion job,
+            # started when the data source was created, still holding the source. That job
+            # is doing exactly the work this call asked for, so adopt it rather than stand
+            # the backend down and run the notebook on Converse. Nothing is graded on the
+            # strength of an adopted job alone: wait_for_kb_ready still has to see the
+            # index return a known product's governed record before any answer is scored.
+            adopted_id, adopted_status = ("", "")
+            if _is_conflict(exc):
+                adopted_id, adopted_status = _find_ingestion_job(agent, kb_id, ds_id)
+            if adopted_id:
+                done = adopted_status == "COMPLETE"
+                return BackendStatus(
+                    name="chat", available=True, plan=plan,
+                    reason=((f"ingestion job {adopted_id} had already {'indexed' if done else 'started on'} "
+                             f"this data source ({adopted_status}), so it was adopted instead of "
+                             f"starting a second (data source: {ds_status})"))[:200],
+                    handle={"knowledge_base_id": kb_id, "data_source_id": ds_id,
+                            "ingestion_job_id": adopted_id,
+                            "ingestion_job_adopted": True})
             extra = f" failureReasons: {'; '.join(ds_failures)}" if ds_failures else ""
             return BackendStatus(
                 name="chat", available=False,

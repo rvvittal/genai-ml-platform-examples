@@ -99,14 +99,87 @@ message above it is an index-readiness result, not an accuracy one. The
 | Service quota for the **GPU instance type** | `ml.g4dn.12xlarge` by default; override with `DEMO_QWEN_INSTANCE`. |
 
 There are **no default values** for the domain, project and bucket: they identify an
-account, and this repo is published for you to run in your own. Copy `env.example.sh`,
-fill in your three values, and source it before starting the kernel. An AWS-mode notebook
-stops immediately and names any variable you missed.
+account, and this repo is published for you to run in your own. They go in
+`demo_local.env`, covered next. An AWS-mode notebook stops immediately and names any
+variable you missed.
+
+## First time on the AWS path: `demo_local.env`
+
+Copy the example and edit it. It sits next to `reinvent_demo/` and is gitignored, which is
+where your account id, role ARNs and namespace belong:
+
+```bash
+cp demo_local.env.example demo_local.env
+```
+
+The setup cell of notebooks 04, 05, 06 and 99 reads it before importing
+`reinvent_demo.config`. **No shell exports are needed, and none would help:** a Jupyter
+kernel does not inherit an `AWS_PROFILE` you exported in a terminal, which is the whole
+reason this file exists. (`env.example.sh` is the separate path for running the `nbsrc`
+sources as scripts.)
+
+A working file for a **local kernel** is six lines:
+
+```bash
+DEMO_AWS_PROFILE=my-profile              # leave unset inside SMUS JupyterLab
+DEMO_DOMAIN_ID=dzd-<your-domain-id>
+DEMO_PROJECT_ID=<your-project-id>
+DEMO_BUCKET=<domain-resources-bucket>-<your-account-id>
+DEMO_KB_ROLE_ARN=arn:aws:iam::123456789012:role/<role-bedrock-can-assume>
+DEMO_NAMESPACE=abc                       # your initials: lowercase, digits, underscore
+```
+
+Inside SMUS JupyterLab, the first and fifth lines come off: the kernel already is the
+project role, and that role is auto-detected for the knowledge base.
+
+Where each value comes from:
+
+| Key | Where to find it |
+|---|---|
+| `DEMO_DOMAIN_ID` | the `dzd-...` in your SageMaker Unified Studio URL, or `aws datazone list-domains` |
+| `DEMO_PROJECT_ID` | the project id in the same URL, or `aws datazone list-projects --domain-identifier <domain>` |
+| `DEMO_BUCKET` | the domain's resources bucket, ending in your account id. `aws datazone get-domain --identifier <domain>` names the CloudFormation stack that owns it. |
+| `DEMO_AWS_PROFILE` | a profile in your `~/.aws/config`. One that does not exist on this machine is ignored rather than fatal, and the banner says so. |
+| `DEMO_KB_ROLE_ARN` | a role whose trust policy names `bedrock.amazonaws.com` — **not** the SageMaker execution role, which trusts `sagemaker.amazonaws.com`. The SMUS project role usually already trusts both. See [RUNBOOK.md](./RUNBOOK.md) "Knowledge base role" for the trust policy and the S3 grants. |
+| `DEMO_SM_EXEC_ROLE` | only for the triage endpoint deploy (`DEMO_DEPLOY_TRIAGE`, on by default) and the fine-tune (`DEMO_LAUNCH_TRAINING`, off) |
+| `DEMO_BATCH_ROLE_ARN` | only with `DEMO_RUN_BATCH=1` |
+
+Then confirm what the file actually set, without starting a notebook:
+
+```bash
+python3 -c "
+import os, pathlib
+from reinvent_demo import localenv
+print(localenv.describe(localenv.load(pathlib.Path('.'))))
+os.environ['DEMO_MODE'] = 'aws'
+from reinvent_demo import config
+print(config.banner())
+print('missing required:', config.require_aws_config())
+"
+```
+
+`missing required: []` means notebook 04 will not stop on configuration. The banner also
+prints the resolved profile, the S3 prefix your namespace produces, and which billable
+guards are on.
+
+Four things that catch people out:
+
+- **Restart the kernel after editing.** `config` snapshots these values at import, so a
+  kernel that already imported it keeps the old ones and nothing you change takes effect.
+- **The real environment wins over the file.** Precedence is a shell export or an
+  already-set kernel variable, then `demo_local.env`, then the notebook's own defaults. The
+  `local overrides` block prints `kept env <KEY>=<value>` when the environment overrode a
+  line you wrote, so a surprising value is visible rather than silent.
+- **Only `DEMO_*` and `AWS_*` keys are read.** Anything else is reported as `IGNORED` with
+  its line number. A file cannot repoint `PATH` or `PYTHONPATH` into the kernel.
+- **Not for secrets.** Settings only. Credentials come from the AWS chain: name a profile
+  with `DEMO_AWS_PROFILE` and let boto3 resolve it.
 
 If other people share your AWS account, set `DEMO_NAMESPACE` to something short and
-personal. Every created name and S3 prefix moves with it. Without it the names are shared,
-and the demo's own publish step deletes conflicting assets and rewrites conflicting Glue
-table locations by design.
+personal, and use the **same value in 04, 05, 06 and 99** — notebook 99 tears down only
+the namespace it runs with. Every created name and S3 prefix moves with it. Without it the
+names are shared, and the demo's own publish step deletes conflicting assets and rewrites
+conflicting Glue table locations by design.
 
 ## The running example
 
@@ -268,7 +341,9 @@ python3 build_notebooks.py
 # as the SMUS project role
 ```
 
-Inside SMUS each notebook self-configures in its first cell — no shell exports needed.
+Inside SMUS each notebook self-configures in its first cell — no shell exports needed. Put
+the domain, project and bucket in `demo_local.env` and upload it with the folder; see
+[First time on the AWS path](#first-time-on-the-aws-path-demo_localenv) above.
 `env.example.sh` is only for running the `nbsrc` sources as scripts from a shell; see
 [RUNBOOK.md](./RUNBOOK.md).
 

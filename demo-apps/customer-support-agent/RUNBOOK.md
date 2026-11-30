@@ -417,10 +417,23 @@ there overrides any `Allow` in the role.
       --data-source-id <ds-id> --query 'dataSource.[status,failureReasons]'
   ```
 
-- **`ConflictException: You cannot start a...` on `start_ingestion_job`** — this was the
-  old shape of the failure above: ingestion was attempted against an already-FAILED data
-  source, so the real cause was hidden behind a generic conflict and truncated out of the
-  message. If you still see it, the data source status is the thing to look at first.
+- **`ConflictException: There is an ongoing ingestion job ...` on `start_ingestion_job`** —
+  expected on a first run, and no longer fatal. The managed S3 connector starts ingesting
+  when the data source is created, so `05`'s own `start_ingestion_job` arrives second and
+  the service reports the job already in flight. `setup_chat_kb` adopts that job: chat
+  stays on the real backend and the handle carries `ingestion_job_adopted: True`. If you see
+  `fallback to Converse` alongside this message you are on an older build — re-run `05` once
+  the job completes, then check it with:
+  ```bash
+  aws bedrock-agent list-ingestion-jobs --knowledge-base-id <kb-id> \
+      --data-source-id <ds-id> --query 'ingestionJobSummaries[].[ingestionJobId,status]'
+  ```
+- **`ConflictException: You cannot start a...` on `start_ingestion_job`** — a different
+  failure despite the shared exception name: ingestion was attempted against an
+  already-FAILED data source, so the real cause was hidden behind a generic conflict and
+  truncated out of the message. If you still see it, the data source status is the thing to
+  look at first. Nothing is adopted in this case, because a failed source has no job to
+  adopt.
 - **`local_checks.py` says a notebook is stale** — run `python3 build_notebooks.py` and
   commit both the source and the regenerated `.ipynb`.
 

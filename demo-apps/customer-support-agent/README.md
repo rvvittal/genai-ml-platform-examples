@@ -8,11 +8,11 @@ fixes them.
 ## See what it produces, before running anything
 
 [**demos/demo_console.html**](./demos/demo_console.html) is a built copy of the demo
-console: five screens, one per beat, rendered entirely from records a real AWS run wrote.
+console: five screens, one per stage, rendered entirely from records a real AWS run wrote.
 Download it and open it in a browser. One file, no server, no network, nothing to install.
 
 It renders and never computes. Every figure on it is a string the notebooks formatted, so
-the same checks that guard the numbers guard what the screen says. A beat with no captured
+the same checks that guard the numbers guard what the screen says. A stage with no captured
 records says which records are missing rather than showing a plausible value.
 
 The account id, domain, project and home path in that copy were replaced with
@@ -71,23 +71,6 @@ prints what it would delete and deletes nothing. Set it to `False` to actually t
 
 Check the console afterwards. A forgotten GPU endpoint is the single most expensive
 mistake available here.
-
-## Two things that look wrong and are not
-
-**`numberOfDocumentsFailed: 2` on the knowledge base ingestion job.** The data source
-indexes the whole governed S3 prefix, which includes the parquet files behind the two
-Glue tables. Bedrock's S3 connector cannot text-index parquet, so those two documents
-fail every run. Retrieval is unaffected: chat reads `product_descriptions.jsonl`, which
-indexes fine. Narrowing the connector to that one file is a tracked improvement, not a
-fix you need.
-
-**Chat accuracy can look terrible on a first run if you skip the readiness wait.** A
-completed ingestion job does not mean the vector index can answer. Notebook 05 probes
-retrieval for a known product and waits for its record to come back before the governed
-pass, printing how many probes it took. If that probe times out it says `INDEX NOT READY`
-and continues, and chat answers are then recorded as misses. A 50% chat row with that
-message above it is an index-readiness result, not an accuracy one. The
-`Answers read from model output` row is what tells the two apart.
 
 ## Prerequisites for the AWS path
 
@@ -206,7 +189,7 @@ reinvent_demo/           helper package -- all the logic; notebooks orchestrate
   source.py              THE single source of truth + the v1->v2 rewrite (the drift hinge)
   consumers.py           the three apps (RAG / fine-tune / tool use) + the grading contract
   costs.py               token + cost accounting and the three cost levers
-  evidence.py            numeric + qualitative records -> the Beat-5 scoreboard
+  evidence.py            numeric + qualitative records -> the before/after scoreboard
   scenario.py            orchestration (Phase 1 current state; Phase 2 governed)
   governed.py            the governed data product + the evaluation gate (local model)
   aws.py                 SMUS/DataZone + Glue + Lake Formation + S3 (the catalog side)
@@ -241,10 +224,15 @@ Three top-level files worth knowing about:
 ```
 demo_console.py          builds demos/demo_console.html from the evidence; renders, never computes
 demo_feed.py             exports the evidence and demo moments the console reads
-publish.py               stages this repo into a samples tree, and refuses if an identifier survives
+publish.py               stages this repo into a samples tree; --check reports, --to <dir> copies
 ```
 
-Both are gitignored. Either can be deleted; everything in them is regenerated.
+Both state directories are gitignored. Either can be deleted; everything in them is
+regenerated.
+
+Re-publishing: rebuild `demos/demo_console.html` with `--redact` before running
+`publish.py`. The console embeds the account, domain, project and home path of the run that
+built it, and the scan refuses the copy while any of them survive.
 
 ## Test locally in Kiro
 
@@ -270,13 +258,15 @@ Runs the notebook sequence in `DEMO_MODE=local`, fails loudly on the first error
 `local_checks.py`, and prints the generated scoreboard. `--keep` reuses existing state
 instead of clearing it.
 
-**What `local_checks.py` guards** (49 checks, no credentials):
+**What `local_checks.py` guards** (63 checks, no credentials):
 
 - Every Glue table's `LOCATION` matches where `source.write()` actually puts the parquet.
   These once disagreed, and because every AWS call still succeeded, two governed tables
   were published over an empty S3 prefix without anyone noticing.
-- The headline scoreboard figures below. Overriding an input via env (`DEMO_SEED=1`) skips
-  these with a printed reason; changing a default in `config.py` fails them.
+- The local-mode scoreboard figures, against the constants in `local_checks.py` itself.
+  Overriding an input via env (`DEMO_SEED=1`) skips these with a printed reason; changing a
+  default in `config.py` fails them. The AWS figures below are from one run and are not
+  asserted — nothing about a live Bedrock call is deterministic.
 - The committed `notebooks/*.ipynb` match `nbsrc/*.py`.
 
 **Local mode is a rehearsal, not evidence.** The three apps are deterministic
@@ -290,12 +280,12 @@ pipeline.
 
 **Local rehearsal (no AWS):**
 
-| Notebook | Talk beat | What it does |
+| Notebook | Stage | What it does |
 |---|---|---|
-| `00_current_state` | Opening + Beat 1 | three private copies, the marketing rewrite, "same product two answers", baseline scoreboard |
-| `01_governed_solution` | §2-3 + Beats 2-3 | one governed data product, all three consumers subscribe, eval gate catches drift |
-| `02_cost_levers` | §4 + Beat 4 | prompt caching, batch, distillation on the governed serving paths |
-| `03_scoreboard` | Beat 5 | the before/after scoreboard, derived from executed records |
+| `00_current_state` | 1 | three private copies, the marketing rewrite, "same product two answers", baseline scoreboard |
+| `01_governed_solution` | 2-3 | one governed data product, all three consumers subscribe, eval gate catches drift |
+| `02_cost_levers` | 4 | prompt caching, batch, distillation on the governed serving paths |
+| `03_scoreboard` | 5 | the before/after scoreboard, derived from executed records |
 
 **AWS mode (real SMUS + Bedrock):**
 
@@ -303,7 +293,7 @@ pipeline.
 |---|---|
 | `04_aws_setup_and_publish` | uploads the source to S3, creates 5 governed assets + 1 data product in SMUS, publishes, self-subscribes |
 | `05_aws_consumers_and_drift` | runs the three apps against real backends, reproduces the drift, runs the evaluation gate, records a `mode=aws` before/after scoreboard |
-| `06_aws_cost_levers_live` | Beat 4 live: measured prompt caching, a Bedrock batch job, and a SageMaker fine-tune / Bedrock distillation (batch + training gated) |
+| `06_aws_cost_levers_live` | stage 4 for real: measured prompt caching, a Bedrock batch job, and a SageMaker fine-tune / Bedrock distillation (batch + training gated) |
 | `99_cleanup` | deletes everything notebooks 04 to 06 created (DRY_RUN by default) |
 
 Notebook 05 runs the before/after comparison in four steps, and the order is the claim:
@@ -363,7 +353,7 @@ fine-tune, `DEMO_RUN_BATCH=1` to submit a Bedrock batch job. `DEMO_AWS_EVAL_SAMP
   assets + data product + publish + subscription); the three consumers as Bedrock
   Converse calls with measured token usage; the drift (same model, stale vs live
   description snapshot).
-- **Real (Beat 4, notebook 06):** prompt caching is measured live (real
+- **Real (the cost levers, notebook 06):** prompt caching is measured live (real
   `cacheWrite`/`cacheRead` tokens); the Bedrock **batch** job and the SageMaker
   **fine-tune** / Bedrock **distillation** are built for real and submitted when their
   cost guard is set (`DEMO_RUN_BATCH`, `DEMO_LAUNCH_TRAINING`) — otherwise they print an
@@ -379,41 +369,49 @@ fine-tune, `DEMO_RUN_BATCH=1` to submit a Bedrock batch job. `DEMO_AWS_EVAL_SAMP
   quality comparison between teacher and student yet, which is the weakest link between
   the cost argument and the governance argument.
 
-## Re-publishing this sample
+## Scoreboard from a real AWS run
 
-`publish.py` stages the repo into a samples tree. It copies an explicit file list rather
-than a directory, so a new file ships deliberately, and it greps the staged result for
-anything shaped like an AWS account, a DataZone domain or a project id, failing with the
-file and line:
+One run of notebooks 04 to 06 in `DEMO_MODE=aws`, 29 Nov 2026, `us.amazon.nova-lite-v1:0`
+on a 40-ticket sample. Every graded answer was read from the model's own output.
 
-```bash
-python3 publish.py --check                       # report, copy nothing
-python3 publish.py --to ../path/to/samples/dir
-```
+| Metric | Current (fragmented) | Governed (single source) | |
+|---|---|---|---|
+| Triage accuracy on rewritten products | 0.0% | 100.0% | improved |
+| Triage queue accuracy (overall) | 35.0% | 92.5% | improved |
+| Chat accuracy on rewritten products | 100.0% | 100.0% | no change |
+| Refund decision accuracy | 34.6% | 100.0% | improved |
+| Refunds wrongly approved (policy now forbids) | 17 | 0 | improved |
+| Answers read from model output | 100.0% | 100.0% | no change |
+| Cross-app answer consistency (affected) | 15.0% | 100.0% | improved |
+| Time to detect drift | 4,320 min (customer escalation) | 8 min (eval gate) | improved |
+| Token volume per day | 3,651,500 | 3,387,500 | improved |
+| Serving cost per day | $14.23 | $9.22 | −35% |
+| Prompt cache hit ratio (chat/triage prefix) | – | 99.0% | measured |
+| Duplicated copies of the source | 3 | 1 | improved |
 
-Run it after rebuilding `demos/demo_console.html` with `--redact`, which is what makes
-that file publishable.
+The governed column is what one versioned source, an evaluation gate, and the cost levers
+deliver. The gate held the rollout, flagged triage and refund against the 95% threshold,
+and the release remediated both before the governed pass ran — so the governed figures are
+the ones the approval handed over, not a second attempt at the same measurement.
 
-## Scoreboard (local, illustrative — the Beat-5 slide)
+**How to read these.** They come from one run and will not reproduce exactly, which is the
+difference between real model evidence and the asserted local figures:
 
-| Metric | Current (fragmented) | Governed (single source) |
-|---|---|---|
-| Triage accuracy on rewritten products | 0% | 100% |
-| Triage queue accuracy (overall) | 84.3% | 99.4% |
-| Chat accuracy on rewritten products | 100% | 100% |
-| Refund decision accuracy | 64.8% | 100% |
-| Refunds wrongly approved | 398 | 0 |
-| Cross-app answer consistency (affected) | 12.1% | 100% |
-| Time to detect drift | 4,320 min (customer escalation) | 8 min (eval gate) |
-| Token volume per day | 1,594,500 | 1,372,500 |
-| Serving cost per day | $6.77 | $4.20 (−38%) |
-| Prompt cache hit ratio (chat) | – | 90% |
-| Duplicated copies of the source | 3 | 1 |
+- **The sample is drift-weighted on purpose.** `pick_sample` takes half its tickets from
+  rewritten products, so 20 of the 40 are affected. The *overall* triage and refund numbers
+  in the current column are therefore far below what the same fragmented system would score
+  on production traffic — the sample is built to concentrate the drift, not to estimate a
+  fleet-wide rate. The rewritten-products row is the honest one to quote.
+- **Cost is measured tokens at list prices**, extrapolated to a day at the scenario's
+  10,000 interactions. The cache hit ratio is real (`cacheRead` tokens), the 8-minute
+  detection time is one evaluation pass and labelled illustrative.
+- **What served what:** chat answered from the managed knowledge base by retrieval, refund
+  through Converse tool use, triage through Converse in instruction form. See
+  [What is real vs modelled](#what-is-real-vs-modelled-in-aws-mode) above.
 
-The overall triage number still looks healthy in the current column, which is precisely
-why the drift stays quiet until a customer finds it. The governed column is what one
-versioned source + an evaluation gate + cost levers deliver.
-
-These figures are deterministic on seed `20261203` and asserted by `local_checks.py`, so a
-change that moves them fails the test run. They come from rule-based stand-ins and
-illustrative unit costs: they are for the narrative, not a benchmark.
+**The same rows, for free.** Notebooks 00 to 03 produce this scoreboard with rule-based
+stand-ins and no AWS account. Those figures are deterministic on seed `20261203` and
+asserted by `local_checks.py`, so a change that moves them fails the test run — which is
+why they, and not these, are the ones under test. They differ where the method differs:
+local grades all 3,000 tickets rather than a drift-weighted 40, so its overall triage reads
+84.3% → 99.4% and its serving cost $6.77 → $4.20.

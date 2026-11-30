@@ -434,6 +434,29 @@ there overrides any `Allow` in the role.
   truncated out of the message. If you still see it, the data source status is the thing to
   look at first. Nothing is adopted in this case, because a failed source has no job to
   adopt.
+- **`numberOfDocumentsFailed: 2` on an otherwise COMPLETE ingestion job** — expected, and
+  nothing to fix. The data source indexes the whole governed prefix, which includes the two
+  parquet files behind the Glue tables (`customer_profiles.parquet`,
+  `triage_labels.parquet`). Bedrock's S3 connector cannot text-index parquet and reports
+  `The document type (application/octet-stream) is not supported` for each. Retrieval is
+  unaffected: chat reads `product_descriptions.jsonl`, which indexes fine. Narrowing the
+  connector's `inclusionPrefixes` to that one file is a tracked improvement, not a
+  prerequisite. Read the per-document reasons with:
+  ```bash
+  aws bedrock-agent get-ingestion-job --knowledge-base-id <kb-id> \
+      --data-source-id <ds-id> --ingestion-job-id <job-id> \
+      --query 'ingestionJob.[statistics,failureReasons]'
+  ```
+- **A chat accuracy row near 50% with `INDEX NOT READY` printed above it** — an
+  index-readiness result, not an accuracy one, and the two are not interchangeable. A
+  completed ingestion job does not mean the vector index can answer yet: measured on a first
+  run, the job completed at 05:50:27 and retrievals returned the wrong passages until
+  05:52:12. `05` therefore probes `retrieve` for one known product and waits for its
+  governed record before the governed pass, printing how many probes it took. On a timeout
+  it prints this message and continues, and chat answers are then recorded as misses, which
+  is the correct outcome for an index that cannot answer. The `Answers read from model
+  output` row is what separates the two cases. Re-run `05` from the top; the index is
+  usually ready by then.
 - **`local_checks.py` says a notebook is stale** — run `python3 build_notebooks.py` and
   commit both the source and the regenerated `.ipynb`.
 

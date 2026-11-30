@@ -14,6 +14,12 @@ new file is published deliberately rather than by being in the directory. It gre
 staged result for anything shaped like an AWS account, a DataZone domain or a SMUS project
 id, and fails with the file and line rather than warning. The demo's own notebooks used to
 default to the author's domain; this is the check that would have caught it.
+
+Rebuild demos/demo_console.html with --redact BEFORE publishing. The console is rendered
+from a real run, so it embeds that run's account, domain, project and home path. It is
+scanned like everything else, so forgetting is caught rather than published -- but the
+failure then names the console instead of the step you skipped, which is why it is said
+here too.
 """
 
 from __future__ import annotations
